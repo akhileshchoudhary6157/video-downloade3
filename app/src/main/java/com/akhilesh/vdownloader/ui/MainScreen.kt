@@ -117,6 +117,10 @@ fun MainScreen(vm: MainViewModel) {
                     IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "Menu") }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                         DropdownMenuItem(
+                            text = { Text("yt-dlp " + (ui.engineVersion ?: "loading…")) },
+                            enabled = false, onClick = {},
+                        )
+                        DropdownMenuItem(
                             text = { Text(if (ui.updating) "Updating engine…" else "Update download engine") },
                             enabled = !ui.updating,
                             onClick = { menu = false; vm.updateEngine() },

@@ -24,6 +24,7 @@ data class UiState(
     val message: String? = null,
     val updating: Boolean = false,
     val blocked: Boolean = false,
+    val engineVersion: String? = null,
 )
 
 /** A download card, built from WorkManager state. */
@@ -67,6 +68,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             mime = w.outputData.getString(DownloadWorker.KEY_MIME),
             time = tag("ts:").toLongOrNull() ?: 0L,
         )
+    }
+
+    init {
+        viewModelScope.launch {
+            runCatching { Engine.ensureReady(getApplication()) }
+            state.update { it.copy(engineVersion = Engine.version) }
+        }
     }
 
     fun setUrl(u: String) = state.update { it.copy(url = u, error = null, blocked = false) }
@@ -145,8 +153,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         state.update { it.copy(updating = true, message = "Updating download engine…") }
         viewModelScope.launch {
             val msg = runCatching { Engine.update(getApplication()) }
-                .getOrElse { "Update failed: " + Engine.friendlyError(it) }
-            state.update { it.copy(updating = false, message = msg) }
+                .getOrElse { "Update failed: " + (it.message ?: "unknown error").take(200) }
+            state.update { it.copy(updating = false, message = msg, engineVersion = Engine.version) }
         }
     }
 

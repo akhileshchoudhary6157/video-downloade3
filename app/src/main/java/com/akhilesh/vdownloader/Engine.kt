@@ -59,10 +59,38 @@ object Engine {
                 if (!ready) {
                     YoutubeDL.getInstance().init(ctx.applicationContext)
                     FFmpeg.getInstance().init(ctx.applicationContext)
+                    runCatching { installBundledYtdlp(ctx.applicationContext) }
+                    version = currentVersion()
                     ready = true
                 }
             }
         }
+    }
+
+    /** yt-dlp version the app is running right now (shown in the ⋮ menu). */
+    @Volatile var version: String? = null
+        private set
+
+    /** Asks yt-dlp itself for its version, e.g. 2026.12.20.233810. */
+    fun currentVersion(): String? = runCatching {
+        val r = YoutubeDLRequest(emptyList<String>()).apply { addOption("--version") }
+        YoutubeDL.getInstance().execute(r).out.trim().lines().last().trim()
+    }.getOrNull()
+
+    /**
+     * Every APK carries the newest nightly yt-dlp (downloaded by the build on GitHub).
+     * If it is newer than the copy on the phone, swap it in — same file the library runs.
+     */
+    private fun installBundledYtdlp(ctx: Context) {
+        val bundled = runCatching { ctx.assets.open("yt-dlp.version").bufferedReader().use { it.readText().trim() } }
+            .getOrNull()?.removePrefix("v") ?: return
+        val target = File(File(File(ctx.noBackupFilesDir, "youtubedl-android"), "yt-dlp"), "yt-dlp")
+        if (!target.exists()) return
+        val current = currentVersion()
+        if (current != null && current >= bundled) return
+        val tmp = File(target.parentFile, "yt-dlp.new")
+        ctx.assets.open("yt-dlp").use { input -> tmp.outputStream().use { input.copyTo(it) } }
+        if (!tmp.renameTo(target)) { target.delete(); tmp.renameTo(target) }
     }
 
     /** Reads title, thumbnail, length and available qualities without downloading. */
@@ -74,10 +102,12 @@ object Engine {
             return@withContext try {
                 ytdlpPreview(ctx, url)
             } catch (e: Exception) {
+                val detail = e.message.orEmpty().lines().lastOrNull { "ERROR" in it }?.removePrefix("ERROR: ")?.take(160)
+                    ?: e.message.orEmpty().take(160)
                 throw FriendlyException(
-                    "Instagram didn't share this post with the app (both methods tried). " +
+                    "Instagram didn't share this post with the app (both methods tried, yt-dlp ${version ?: "?"}). " +
                         "Common causes: the post is private or age-restricted, or Instagram is briefly limiting your network. " +
-                        "Try again in a few minutes, or switch between Wi-Fi and mobile data."
+                        "Try again in a few minutes, or switch between Wi-Fi and mobile data.\n\nDetails: $detail"
                 )
             }
         }
@@ -225,11 +255,12 @@ object Engine {
         ensureReady(ctx)
         return updateLock.withLock { withContext(Dispatchers.IO) {
             val status = YoutubeDL.getInstance().updateYoutubeDL(ctx.applicationContext, YoutubeDL.UpdateChannel._NIGHTLY)
-            val v = YoutubeDL.getInstance().version(ctx.applicationContext)
+            val v = currentVersion()
+            version = v
             when (status) {
-                YoutubeDL.UpdateStatus.DONE -> "Engine updated to $v"
-                YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> "Engine is up to date ($v)"
-                else -> "Engine version: $v"
+                YoutubeDL.UpdateStatus.DONE -> "yt-dlp updated to $v"
+                YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> "yt-dlp is up to date ($v)"
+                else -> "yt-dlp version: $v"
             }
         } }
     }
