@@ -4,6 +4,9 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import android.app.Activity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -86,6 +89,7 @@ import coil.compose.AsyncImage
 import com.akhilesh.vdownloader.DownloadOptions
 import com.akhilesh.vdownloader.HistoryItem
 import com.akhilesh.vdownloader.JobUi
+import com.akhilesh.vdownloader.LoginActivity
 import com.akhilesh.vdownloader.MainViewModel
 import com.akhilesh.vdownloader.MediaPreview
 import com.akhilesh.vdownloader.Mode
@@ -104,6 +108,11 @@ fun MainScreen(vm: MainViewModel) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var menu by remember { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
+    val ctx = LocalContext.current
+    val loginLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        vm.onLoginResult(r.resultCode == Activity.RESULT_OK)
+    }
+    val openLogin = { loginLauncher.launch(Intent(ctx, LoginActivity::class.java)) }
 
     LaunchedEffect(ui.message) {
         ui.message?.let { snackbar.showSnackbar(it); vm.messageShown() }
@@ -120,6 +129,10 @@ fun MainScreen(vm: MainViewModel) {
                             text = { Text(if (ui.updating) "Updating engine…" else "Update download engine") },
                             enabled = !ui.updating,
                             onClick = { menu = false; vm.updateEngine() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (ui.signedIn) "Sign out of Instagram" else "Sign in to Instagram") },
+                            onClick = { menu = false; if (ui.signedIn) vm.signOut() else openLogin() },
                         )
                         DropdownMenuItem(text = { Text("Clear finished downloads") }, onClick = { menu = false; vm.clearFinished() })
                         DropdownMenuItem(text = { Text("Clear history") }, onClick = { menu = false; vm.clearHistory() })
@@ -138,7 +151,7 @@ fun MainScreen(vm: MainViewModel) {
         snackbarHost = { SnackbarHost(snackbar) },
     ) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) {
-            if (tab == 0) DownloadTab(vm, ui.url, ui.loading, ui.error, ui.preview, ui.options, jobs)
+            if (tab == 0) DownloadTab(vm, ui.url, ui.loading, ui.error, ui.needsLogin, ui.preview, ui.options, jobs, openLogin)
             else HistoryTab(history, vm::removeHistory)
         }
     }
@@ -150,9 +163,11 @@ private fun DownloadTab(
     url: String,
     loading: Boolean,
     error: String?,
+    needsLogin: Boolean,
     preview: MediaPreview?,
     options: DownloadOptions,
     jobs: List<JobUi>,
+    openLogin: () -> Unit,
 ) {
     val ctx = LocalContext.current
     LazyColumn(
@@ -200,7 +215,19 @@ private fun DownloadTab(
 
         if (error != null) item {
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
-                Text(error, Modifier.padding(12.dp), color = MaterialTheme.colorScheme.onErrorContainer)
+                Column(Modifier.padding(12.dp)) {
+                    Text(error, color = MaterialTheme.colorScheme.onErrorContainer)
+                    if (needsLogin) {
+                        Spacer(Modifier.height(8.dp))
+                        Button(onClick = openLogin) { Text("Sign in to Instagram") }
+                        Text(
+                            "You sign in on Instagram's own page inside the app. Your session stays on this phone.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(top = 6.dp),
+                        )
+                    }
+                }
             }
         }
 

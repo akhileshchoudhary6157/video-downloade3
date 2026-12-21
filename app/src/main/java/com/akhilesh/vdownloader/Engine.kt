@@ -16,7 +16,21 @@ import java.io.File
 object Engine {
 
     private val mutex = Mutex()
+    private val updateLock = Mutex()   // downloads wait while yt-dlp is being replaced
     @Volatile private var ready = false
+
+    /** Waits for any running engine update to finish. */
+    suspend fun awaitUpdate() = updateLock.withLock { }
+
+    /** Removes tracking junk (?igsh=, ?hvrq=…) from Instagram links. */
+    fun cleanUrl(url: String): String {
+        val u = url.trim()
+        return if (Regex("""^https?://(www\.)?instagram\.com/""").containsMatchIn(u)) u.substringBefore('?').substringBefore('#') else u
+    }
+
+    private fun addCookies(ctx: Context, r: YoutubeDLRequest) {
+        if (CookieStore.has(ctx)) r.addOption("--cookies", CookieStore.file(ctx).absolutePath)
+    }
 
     suspend fun ensureReady(ctx: Context) {
         if (ready) return
@@ -34,8 +48,10 @@ object Engine {
     /** Reads title, thumbnail, length and available qualities without downloading. */
     suspend fun fetchPreview(ctx: Context, url: String): MediaPreview {
         ensureReady(ctx)
+        awaitUpdate()
         return withContext(Dispatchers.IO) {
             val req = YoutubeDLRequest(url).apply {
+                addCookies(ctx, this)
                 addOption("--dump-single-json")
                 addOption("--flat-playlist")
                 addOption("--no-playlist")
@@ -114,8 +130,9 @@ object Engine {
         )
     }
 
-    fun buildRequest(o: DownloadOptions, outDir: File): YoutubeDLRequest {
+    fun buildRequest(ctx: Context, o: DownloadOptions, outDir: File): YoutubeDLRequest {
         val r = YoutubeDLRequest(o.url)
+        addCookies(ctx, r)
         r.addOption("-o", File(outDir, "%(title).120B [%(id)s].%(ext)s").absolutePath)
         r.addOption("--no-mtime")
         r.addOption("--no-warnings")
@@ -153,7 +170,7 @@ object Engine {
 
     suspend fun update(ctx: Context): String {
         ensureReady(ctx)
-        return withContext(Dispatchers.IO) {
+        return updateLock.withLock { withContext(Dispatchers.IO) {
             val status = YoutubeDL.getInstance().updateYoutubeDL(ctx.applicationContext, YoutubeDL.UpdateChannel._STABLE)
             val v = YoutubeDL.getInstance().version(ctx.applicationContext)
             when (status) {
@@ -161,7 +178,13 @@ object Engine {
                 YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> "Engine is up to date ($v)"
                 else -> "Engine version: $v"
             }
-        }
+        } }
+    }
+
+    /** True when the site refused because it wants a signed-in account. */
+    fun needsLogin(e: Throwable): Boolean {
+        val m = e.message.orEmpty().lowercase()
+        return "login required" in m || "--cookies" in m || "rate-limit" in m || "sign in" in m
     }
 
     fun cancel(processId: String) {

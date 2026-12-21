@@ -25,7 +25,16 @@ class App : Application() {
         )
 
         // Unpacking Python + yt-dlp takes a few seconds the first time; start it early.
-        appScope.launch { runCatching { Engine.ensureReady(this@App) } }
+        // Then keep yt-dlp fresh (sites change often): update at most once a day.
+        appScope.launch {
+            runCatching { Engine.ensureReady(this@App) }
+            val prefs = getSharedPreferences("engine", MODE_PRIVATE)
+            val last = prefs.getLong("lastUpdate", 0L)
+            if (System.currentTimeMillis() - last > 24 * 3600 * 1000L) {
+                runCatching { Engine.update(this@App) }
+                    .onSuccess { prefs.edit().putLong("lastUpdate", System.currentTimeMillis()).apply() }
+            }
+        }
     }
 
     companion object {

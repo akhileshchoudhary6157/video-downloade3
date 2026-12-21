@@ -29,9 +29,10 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
         val outDir = File(applicationContext.cacheDir, "dl/$id")
         return try {
             Engine.ensureReady(applicationContext)
+            Engine.awaitUpdate()
             outDir.deleteRecursively(); outDir.mkdirs()
 
-            val request = Engine.buildRequest(o, outDir)
+            val request = Engine.buildRequest(applicationContext, o, outDir)
             var last = 0L
             withContext(Dispatchers.IO) {
                 YoutubeDL.getInstance().execute(request, id.toString()) { progress, eta, line ->
@@ -64,7 +65,7 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
             Result.success(workDataOf(KEY_URI to saved[0].uri.toString(), KEY_MIME to saved[0].mime, KEY_COUNT to saved.size))
         } catch (e: Exception) {
             if (isStopped) Result.failure(workDataOf(KEY_ERROR to "Cancelled"))
-            else fail(o, Engine.friendlyError(e))
+            else fail(o, if (Engine.needsLogin(e)) "Sign in to Instagram (⋮ menu) and try again" else Engine.friendlyError(e))
         } finally {
             outDir.deleteRecursively()
         }
