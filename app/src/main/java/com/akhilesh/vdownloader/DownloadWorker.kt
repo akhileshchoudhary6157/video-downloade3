@@ -35,14 +35,14 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
             val request = Engine.buildRequest(applicationContext, o, outDir)
             var last = 0L
             withContext(Dispatchers.IO) {
-                YoutubeDL.getInstance().execute(request, id.toString()) { progress, eta, line ->
+                Engine.withRetry { YoutubeDL.getInstance().execute(request, id.toString()) { progress, eta, line ->
                     val now = SystemClock.elapsedRealtime()
                     if (now - last > 700) {
                         last = now
                         setProgressAsync(workDataOf(KEY_PROGRESS to progress, KEY_ETA to eta, KEY_LINE to line.take(140)))
                         nm.notify(notifId, buildProgressNotification(o.title, progress, line))
                     }
-                }
+                } }
             }
 
             setProgressAsync(workDataOf(KEY_PROGRESS to 100f, KEY_LINE to "Saving…"))
@@ -65,7 +65,7 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
             Result.success(workDataOf(KEY_URI to saved[0].uri.toString(), KEY_MIME to saved[0].mime, KEY_COUNT to saved.size))
         } catch (e: Exception) {
             if (isStopped) Result.failure(workDataOf(KEY_ERROR to "Cancelled"))
-            else fail(o, if (Engine.needsLogin(e)) "Sign in to Instagram (⋮ menu) and try again" else Engine.friendlyError(e))
+            else fail(o, if (Engine.isBlocked(e)) BLOCKED_MSG else Engine.friendlyError(e))
         } finally {
             outDir.deleteRecursively()
         }
@@ -112,6 +112,7 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
     }
 
     companion object {
+        const val BLOCKED_MSG = "The site refused right now (usually a short rate limit). Try again in a few minutes."
         const val TAG = "vdl"
         const val KEY_PROGRESS = "progress"
         const val KEY_ETA = "eta"

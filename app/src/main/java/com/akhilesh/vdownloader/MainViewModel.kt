@@ -23,8 +23,7 @@ data class UiState(
     val options: DownloadOptions = DownloadOptions(),
     val message: String? = null,
     val updating: Boolean = false,
-    val needsLogin: Boolean = false,
-    val signedIn: Boolean = false,
+    val blocked: Boolean = false,
 )
 
 /** A download card, built from WorkManager state. */
@@ -46,7 +45,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val wm = WorkManager.getInstance(app)
 
-    val state = MutableStateFlow(UiState(signedIn = CookieStore.has(app)))
+    val state = MutableStateFlow(UiState())
     val history: StateFlow<List<HistoryItem>> = HistoryStore.items
 
     val jobs: StateFlow<List<JobUi>> = wm.getWorkInfosByTagFlow(DownloadWorker.TAG)
@@ -70,18 +69,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
-    fun setUrl(u: String) = state.update { it.copy(url = u, error = null, needsLogin = false) }
-
-    fun onLoginResult(ok: Boolean) {
-        val signed = CookieStore.has(getApplication())
-        state.update { it.copy(signedIn = signed, message = if (ok) "Signed in. Trying again…" else null) }
-        if (ok && state.value.url.isNotBlank()) preview()
-    }
-
-    fun signOut() {
-        CookieStore.clear(getApplication())
-        state.update { it.copy(signedIn = false, message = "Signed out of Instagram") }
-    }
+    fun setUrl(u: String) = state.update { it.copy(url = u, error = null, blocked = false) }
 
     fun updateOptions(f: (DownloadOptions) -> DownloadOptions) =
         state.update { it.copy(options = f(it.options)) }
@@ -98,7 +86,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             state.update { it.copy(error = "Paste a valid link (starting with http)") }
             return
         }
-        state.update { it.copy(url = url, loading = true, error = null, needsLogin = false, preview = null) }
+        state.update { it.copy(url = url, loading = true, error = null, blocked = false, preview = null) }
         viewModelScope.launch {
             try {
                 val p = Engine.fetchPreview(getApplication(), url)
@@ -112,12 +100,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 }
             } catch (e: Exception) {
-                val login = Engine.needsLogin(e)
+                val blocked = Engine.isBlocked(e)
                 state.update {
                     it.copy(
-                        loading = false, needsLogin = login,
-                        error = if (login && !it.signedIn) "Instagram wants you to be signed in before it shares this post."
-                        else if (login) "Instagram refused even with your account (rate limit or private post). Wait a bit and try again, or sign in again."
+                        loading = false, blocked = blocked,
+                        error = if (blocked) "Instagram refused this request for now. This usually means a short rate limit on your network, " +
+                            "or the post is private / age-restricted. Tap Try again in a few minutes."
                         else Engine.friendlyError(e),
                     )
                 }

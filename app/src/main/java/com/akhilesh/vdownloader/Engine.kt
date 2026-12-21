@@ -28,8 +28,23 @@ object Engine {
         return if (Regex("""^https?://(www\.)?instagram\.com/""").containsMatchIn(u)) u.substringBefore('?').substringBefore('#') else u
     }
 
-    private fun addCookies(ctx: Context, r: YoutubeDLRequest) {
-        if (CookieStore.has(ctx)) r.addOption("--cookies", CookieStore.file(ctx).absolutePath)
+    /** Options that make yt-dlp more patient with sites that throttle anonymous requests. */
+    private fun addCommon(r: YoutubeDLRequest) {
+        r.addOption("--retries", "5")
+        r.addOption("--extractor-retries", "3")
+        r.addOption("--retry-sleep", "extractor:exp=2:20")
+    }
+
+    /** Runs [block]; if the site refused (rate limit), waits and tries again, up to 3 times. */
+    suspend fun <T> withRetry(block: suspend () -> T): T {
+        var wait = 4000L
+        repeat(2) {
+            try { return block() } catch (e: Exception) {
+                if (!isBlocked(e)) throw e
+                kotlinx.coroutines.delay(wait); wait *= 2
+            }
+        }
+        return block()
     }
 
     suspend fun ensureReady(ctx: Context) {
@@ -51,13 +66,13 @@ object Engine {
         awaitUpdate()
         return withContext(Dispatchers.IO) {
             val req = YoutubeDLRequest(url).apply {
-                addCookies(ctx, this)
+                addCommon(this)
                 addOption("--dump-single-json")
                 addOption("--flat-playlist")
                 addOption("--no-playlist")
                 addOption("--no-warnings")
             }
-            val out = YoutubeDL.getInstance().execute(req).out
+            val out = withRetry { YoutubeDL.getInstance().execute(req).out }
             val start = out.indexOf('{')
             require(start >= 0) { "Couldn't read this link" }
             parsePreview(url, JSONObject(out.substring(start)))
@@ -132,7 +147,7 @@ object Engine {
 
     fun buildRequest(ctx: Context, o: DownloadOptions, outDir: File): YoutubeDLRequest {
         val r = YoutubeDLRequest(o.url)
-        addCookies(ctx, r)
+        addCommon(r)
         r.addOption("-o", File(outDir, "%(title).120B [%(id)s].%(ext)s").absolutePath)
         r.addOption("--no-mtime")
         r.addOption("--no-warnings")
@@ -181,8 +196,8 @@ object Engine {
         } }
     }
 
-    /** True when the site refused because it wants a signed-in account. */
-    fun needsLogin(e: Throwable): Boolean {
+    /** True when the site refused an anonymous request (rate limit / "login required"). */
+    fun isBlocked(e: Throwable): Boolean {
         val m = e.message.orEmpty().lowercase()
         return "login required" in m || "--cookies" in m || "rate-limit" in m || "sign in" in m
     }
