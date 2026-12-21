@@ -20,6 +20,8 @@ data class MediaPreview(
     val playlistCount: Int,
     val qualities: List<QualityOption>,
     val audioApproxBytes: Long?,
+    /** Filled when the app read the post itself (Instagram): direct file links. */
+    val direct: List<InstagramClient.Item> = emptyList(),
 )
 
 enum class Mode { VIDEO, AUDIO }
@@ -37,6 +39,8 @@ data class DownloadOptions(
     val playlist: Boolean = false,
     val trimStart: String = "",
     val trimEnd: String = "",
+    val directUrls: List<String> = emptyList(),
+    val directIsVideo: List<Boolean> = emptyList(),
 ) {
     fun toData(): Data = workDataOf(
         "url" to url, "title" to title, "thumbnail" to thumbnail,
@@ -44,6 +48,7 @@ data class DownloadOptions(
         "audioFormat" to audioFormat, "audioQuality" to audioQuality,
         "subtitles" to subtitles, "preferH264" to preferH264, "playlist" to playlist,
         "trimStart" to trimStart, "trimEnd" to trimEnd,
+        "directUrls" to directUrls.toTypedArray(), "directIsVideo" to directIsVideo.toBooleanArray(),
     )
 
     companion object {
@@ -60,6 +65,8 @@ data class DownloadOptions(
             playlist = d.getBoolean("playlist", false),
             trimStart = d.getString("trimStart").orEmpty(),
             trimEnd = d.getString("trimEnd").orEmpty(),
+            directUrls = d.getStringArray("directUrls")?.toList().orEmpty(),
+            directIsVideo = d.getBooleanArray("directIsVideo")?.toList().orEmpty(),
         )
     }
 }

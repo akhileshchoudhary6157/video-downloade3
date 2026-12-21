@@ -96,17 +96,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         options = it.options.copy(
                             url = url, title = p.title, thumbnail = p.thumbnail,
                             height = null, playlist = false, trimStart = "", trimEnd = "",
+                            directUrls = p.direct.take(10).map { d -> d.url },
+                            directIsVideo = p.direct.take(10).map { d -> d.isVideo },
                         ),
                     )
                 }
             } catch (e: Exception) {
-                val blocked = Engine.isBlocked(e)
+                val blocked = Engine.isBlocked(e) || Engine.isNetwork(e) || e is Engine.FriendlyException
                 state.update {
                     it.copy(
                         loading = false, blocked = blocked,
-                        error = if (blocked) "Instagram refused this request for now. This usually means a short rate limit on your network, " +
-                            "or the post is private / age-restricted. Tap Try again in a few minutes."
-                        else Engine.friendlyError(e),
+                        error = Engine.friendlyError(e),
                     )
                 }
             }

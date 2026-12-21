@@ -35,17 +35,22 @@ object Engine {
         r.addOption("--retry-sleep", "extractor:exp=2:20")
     }
 
-    /** Runs [block]; if the site refused (rate limit), waits and tries again, up to 3 times. */
-    suspend fun <T> withRetry(block: suspend () -> T): T {
-        var wait = 4000L
-        repeat(2) {
-            try { return block() } catch (e: Exception) {
-                if (!isBlocked(e)) throw e
+    /**
+     * Runs [block] up to 3 times when the site refused (rate limit) or the network lookup failed.
+     * attempt > 0 means "retrying": callers then force IPv4, which fixes "[Errno 7]" on many networks.
+     */
+    suspend fun <T> withRetry(block: suspend (attempt: Int) -> T): T {
+        var wait = 3000L
+        for (attempt in 0 until 2) {
+            try { return block(attempt) } catch (e: Exception) {
+                if (!isBlocked(e) && !isNetwork(e)) throw e
                 kotlinx.coroutines.delay(wait); wait *= 2
             }
         }
-        return block()
+        return block(2)
     }
+
+    class FriendlyException(msg: String) : Exception(msg)
 
     suspend fun ensureReady(ctx: Context) {
         if (ready) return
@@ -61,22 +66,53 @@ object Engine {
     }
 
     /** Reads title, thumbnail, length and available qualities without downloading. */
-    suspend fun fetchPreview(ctx: Context, url: String): MediaPreview {
+    suspend fun fetchPreview(ctx: Context, url: String): MediaPreview = withContext(Dispatchers.IO) {
+        // Instagram: the app's own anonymous reader first (fast, no Python networking), yt-dlp second.
+        if (InstagramClient.shortcode(url) != null) {
+            val native = runCatching { InstagramClient.fetch(url) }
+            native.getOrNull()?.let { return@withContext previewFromInstagram(url, it) }
+            return@withContext try {
+                ytdlpPreview(ctx, url)
+            } catch (e: Exception) {
+                throw FriendlyException(
+                    "Instagram didn't share this post with the app (both methods tried). " +
+                        "Common causes: the post is private or age-restricted, or Instagram is briefly limiting your network. " +
+                        "Try again in a few minutes, or switch between Wi-Fi and mobile data."
+                )
+            }
+        }
+        ytdlpPreview(ctx, url)
+    }
+
+    private suspend fun ytdlpPreview(ctx: Context, url: String): MediaPreview {
         ensureReady(ctx)
         awaitUpdate()
-        return withContext(Dispatchers.IO) {
+        val out = withRetry { attempt ->
             val req = YoutubeDLRequest(url).apply {
                 addCommon(this)
+                if (attempt > 0) addOption("--force-ipv4")
                 addOption("--dump-single-json")
                 addOption("--flat-playlist")
                 addOption("--no-playlist")
                 addOption("--no-warnings")
             }
-            val out = withRetry { YoutubeDL.getInstance().execute(req).out }
-            val start = out.indexOf('{')
-            require(start >= 0) { "Couldn't read this link" }
-            parsePreview(url, JSONObject(out.substring(start)))
+            YoutubeDL.getInstance().execute(req).out
         }
+        val start = out.indexOf('{')
+        require(start >= 0) { "Couldn't read this link" }
+        return parsePreview(url, JSONObject(out.substring(start)))
+    }
+
+    private fun previewFromInstagram(url: String, p: InstagramClient.Post): MediaPreview {
+        val videos = p.items.count { it.isVideo }
+        val title = p.caption.lineSequence().firstOrNull { it.isNotBlank() }?.take(80)
+            ?: "Instagram ${if (videos > 0) "reel" else "post"} by ${p.username.ifBlank { p.shortcode }}"
+        return MediaPreview(
+            url = url, title = title, uploader = p.username.let { if (it.isBlank()) "" else "@$it" },
+            thumbnail = p.thumbnail, durationSec = p.items.firstOrNull { it.isVideo }?.durationSec ?: 0,
+            site = "Instagram", isPlaylist = false, playlistCount = p.items.size,
+            qualities = listOf(QualityOption(null, null)), audioApproxBytes = null, direct = p.items,
+        )
     }
 
     private fun JSONObject.str(key: String): String = if (isNull(key)) "" else optString(key)
@@ -145,9 +181,11 @@ object Engine {
         )
     }
 
-    fun buildRequest(ctx: Context, o: DownloadOptions, outDir: File): YoutubeDLRequest {
+    /** [local] = convert/trim a file already on the phone (file:// URL) instead of downloading. */
+    fun buildRequest(ctx: Context, o: DownloadOptions, outDir: File, attempt: Int = 0, local: Boolean = false): YoutubeDLRequest {
         val r = YoutubeDLRequest(o.url)
-        addCommon(r)
+        if (local) r.addOption("--enable-file-urls") else addCommon(r)
+        if (attempt > 0) r.addOption("--force-ipv4")
         r.addOption("-o", File(outDir, "%(title).120B [%(id)s].%(ext)s").absolutePath)
         r.addOption("--no-mtime")
         r.addOption("--no-warnings")
@@ -186,7 +224,7 @@ object Engine {
     suspend fun update(ctx: Context): String {
         ensureReady(ctx)
         return updateLock.withLock { withContext(Dispatchers.IO) {
-            val status = YoutubeDL.getInstance().updateYoutubeDL(ctx.applicationContext, YoutubeDL.UpdateChannel._STABLE)
+            val status = YoutubeDL.getInstance().updateYoutubeDL(ctx.applicationContext, YoutubeDL.UpdateChannel._NIGHTLY)
             val v = YoutubeDL.getInstance().version(ctx.applicationContext)
             when (status) {
                 YoutubeDL.UpdateStatus.DONE -> "Engine updated to $v"
@@ -206,8 +244,17 @@ object Engine {
         runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
     }
 
+    fun isNetwork(e: Throwable): Boolean {
+        val m = e.message.orEmpty().lowercase()
+        return listOf("errno 7", "no address associated", "name resolution", "errno -3", "network is unreachable",
+            "timed out", "connection reset", "unable to download webpage").any { it in m }
+    }
+
     /** yt-dlp errors are long; keep the line that explains the problem. */
     fun friendlyError(e: Throwable): String {
+        if (e is FriendlyException) return e.message.orEmpty()
+        if (isNetwork(e)) return "Couldn't reach the site. Check your internet; if you use a VPN, ad-blocking DNS or Data Saver for this app, turn it off and try again."
+        if (isBlocked(e)) return "The site refused right now (usually a short rate limit, or the content is private). Try again in a few minutes."
         val msg = e.message.orEmpty()
         val line = msg.lines().lastOrNull { it.contains("ERROR") } ?: msg.lines().firstOrNull { it.isNotBlank() }
         return (line ?: "Something went wrong").removePrefix("ERROR: ").take(240)
