@@ -46,7 +46,8 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
                     )
                 )
             }
-            notifyFinished(o.title, if (saved.size > 1) "${saved.size} files saved" else "Saved to ${folderOf(saved[0].mime)}")
+            notifyFinished(o.title, if (saved.size > 1) "${saved.size} files saved · tap to play" else "Tap to play · ${folderOf(saved[0].mime)}",
+                saved[0].uri.toString(), saved[0].mime, o.thumbnail)
             Result.success(workDataOf(KEY_URI to saved[0].uri.toString(), KEY_MIME to saved[0].mime, KEY_COUNT to saved.size))
         } catch (e: Exception) {
             if (isStopped) Result.failure(workDataOf(KEY_ERROR to "Cancelled"))
@@ -145,17 +146,31 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
     private fun foregroundInfo(title: String, progress: Float, line: String) =
         ForegroundInfo(notifId, buildProgressNotification(title, progress, line), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
 
-    private fun notifyFinished(title: String, text: String) {
-        nm.notify(
-            notifId + 1,
-            NotificationCompat.Builder(applicationContext, App.CHANNEL_DONE)
-                .setSmallIcon(R.drawable.ic_stat_download)
-                .setContentTitle(title.ifBlank { "Download" })
-                .setContentText(text)
-                .setAutoCancel(true)
-                .setContentIntent(openAppIntent())
-                .build()
-        )
+    private fun notifyFinished(title: String, text: String, uri: String? = null, mime: String? = null, thumb: String = "") {
+        val b = NotificationCompat.Builder(applicationContext, App.CHANNEL_DONE)
+            .setSmallIcon(R.drawable.ic_stat_download)
+            .setContentTitle(title.ifBlank { "Download" })
+            .setContentText(text)
+            .setAutoCancel(true)
+            .setContentIntent(openAppIntent())
+        if (uri != null) {
+            // Tapping the notification opens the app straight into the player.
+            val play = Intent(applicationContext, MainActivity::class.java)
+                .setAction(MainActivity.ACTION_PLAY)
+                .putExtra(MainActivity.EXTRA_URI, uri).putExtra(MainActivity.EXTRA_MIME, mime)
+                .putExtra(MainActivity.EXTRA_TITLE, title).putExtra(MainActivity.EXTRA_THUMB, thumb)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            b.setContentIntent(PendingIntent.getActivity(applicationContext, notifId, play,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+            val share = Intent.createChooser(
+                Intent(Intent.ACTION_SEND).setType(mime ?: "*/*")
+                    .putExtra(Intent.EXTRA_STREAM, android.net.Uri.parse(uri))
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Share",
+            )
+            b.addAction(0, "Share", PendingIntent.getActivity(applicationContext, notifId + 2, share,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+        }
+        nm.notify(notifId + 1, b.build())
     }
 
     companion object {

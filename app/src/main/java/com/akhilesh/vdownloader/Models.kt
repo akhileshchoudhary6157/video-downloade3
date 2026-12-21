@@ -22,6 +22,19 @@ data class MediaPreview(
     val audioApproxBytes: Long?,
     /** Filled when the app read the post itself (Instagram): direct file links. */
     val direct: List<InstagramClient.Item> = emptyList(),
+    /** A link the built-in player can stream for the preview (may be blank). */
+    val streamUrl: String = "",
+    val streamHeaders: Map<String, String> = emptyMap(),
+)
+
+/** Something to play in the built-in player: a preview stream or a downloaded file. */
+data class PlayItem(
+    val uri: String,
+    val title: String,
+    val thumbnail: String = "",
+    val isAudio: Boolean = false,
+    val headers: Map<String, String> = emptyMap(),
+    val mime: String? = null,
 )
 
 enum class Mode { VIDEO, AUDIO }

@@ -133,6 +133,33 @@ object Engine {
         return parsePreview(url, JSONObject(out.substring(start)))
     }
 
+    /** Finds a format the phone can stream for the preview: video+audio in one file, or an HLS playlist. */
+    private fun pickStream(j: JSONObject): Pair<String, Map<String, String>> {
+        fun headersOf(o: JSONObject?): Map<String, String> {
+            val h = o?.optJSONObject("http_headers") ?: return emptyMap()
+            return h.keys().asSequence().associateWith { h.optString(it) }
+        }
+        val formats = j.optJSONArray("formats")
+        if (formats != null) {
+            var best: JSONObject? = null
+            var hls: JSONObject? = null
+            for (i in 0 until formats.length()) {
+                val f = formats.optJSONObject(i) ?: continue
+                val proto = f.str("protocol")
+                val hasBoth = f.str("vcodec") !in listOf("none", "") && f.str("acodec") !in listOf("none", "")
+                val h = f.optInt("height", 0)
+                if (hasBoth && proto.startsWith("http") && f.str("url").isNotBlank() && h <= 720) {
+                    if (best == null || h > best.optInt("height", 0)) best = f
+                }
+                if (proto.startsWith("m3u8") && f.str("manifest_url").isNotBlank() && hls == null) hls = f
+            }
+            best?.let { return it.str("url") to headersOf(it) }
+            hls?.let { return it.str("manifest_url") to headersOf(it) }
+        }
+        val direct = j.str("url")
+        return if (direct.isNotBlank()) direct to headersOf(j) else "" to emptyMap()
+    }
+
     private fun previewFromInstagram(url: String, p: InstagramClient.Post): MediaPreview {
         val videos = p.items.count { it.isVideo }
         val title = p.caption.lineSequence().firstOrNull { it.isNotBlank() }?.take(80)
@@ -142,6 +169,8 @@ object Engine {
             thumbnail = p.thumbnail, durationSec = p.items.firstOrNull { it.isVideo }?.durationSec ?: 0,
             site = "Instagram", isPlaylist = false, playlistCount = p.items.size,
             qualities = listOf(QualityOption(null, null)), audioApproxBytes = null, direct = p.items,
+            streamUrl = p.items.firstOrNull { it.isVideo }?.url.orEmpty(),
+            streamHeaders = mapOf("User-Agent" to InstagramClient.UA, "Referer" to "https://www.instagram.com/"),
         )
     }
 
@@ -197,7 +226,9 @@ object Engine {
             }
         }
 
+        val (stream, headers) = pickStream(j)
         return MediaPreview(
+            streamUrl = stream, streamHeaders = headers,
             url = url,
             title = j.str("title").ifBlank { j.str("id") }.ifBlank { "Untitled" },
             uploader = j.str("uploader").ifBlank { j.str("channel") }.ifBlank { j.str("uploader_id") },

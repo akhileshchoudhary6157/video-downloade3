@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -49,9 +50,32 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val state = MutableStateFlow(UiState())
     val history: StateFlow<List<HistoryItem>> = HistoryStore.items
 
+    /** What the full-screen player is showing (null = closed). */
+    val playing = MutableStateFlow<PlayItem?>(null)
+
+    /** Set when a download finishes while the app is open, to pop the "Ready!" sheet. */
+    val justFinished = MutableStateFlow<JobUi?>(null)
+    private var knownDone: MutableSet<UUID>? = null
+
     val jobs: StateFlow<List<JobUi>> = wm.getWorkInfosByTagFlow(DownloadWorker.TAG)
         .map { list -> list.map(::toJobUi).sortedByDescending { it.time } }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .onEach { list ->
+            val done = list.filter { it.state == WorkInfo.State.SUCCEEDED }
+            val known = knownDone
+            if (known == null) knownDone = done.map { it.id }.toMutableSet()
+            else done.filter { it.id !in known }.forEach { known += it.id; if (it.fileUri != null) justFinished.value = it }
+        }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    fun play(item: PlayItem) { playing.value = item }
+    fun closePlayer() { playing.value = null }
+    fun dismissFinished() { justFinished.value = null }
+
+    fun playPreview() {
+        val p = state.value.preview ?: return
+        if (p.streamUrl.isBlank()) return
+        play(PlayItem(p.streamUrl, p.title, p.thumbnail, headers = p.streamHeaders))
+    }
 
     private fun toJobUi(w: WorkInfo): JobUi {
         fun tag(prefix: String) = w.tags.firstOrNull { it.startsWith(prefix) }?.removePrefix(prefix).orEmpty()
